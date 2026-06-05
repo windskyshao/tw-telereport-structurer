@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# PyInstaller 產物
+build/
+dist/
+*.manifest
+
+# 測試/輸出資料（含個資，不上傳）
+測試檔案/
+輸出結果/
+output/
+下載的謄本/
+*.pdf
+*.xlsx
+*.json
+_debug_text.txt
+*_debug_text.txt
+
+# OS / 編輯器
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
