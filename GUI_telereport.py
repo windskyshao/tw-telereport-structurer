@@ -25,6 +25,24 @@ from tkinter import ttk, scrolledtext, filedialog, messagebox
 from datetime import datetime
 from typing import List, Dict
 
+# 🔥 打包成 exe（windowed）時 stdout 可能是 cp950，遇到 emoji（如 📂）會丟
+# UnicodeEncodeError 而中斷處理。把 stdout/stderr 設為 utf-8/replace，讓所有 print 安全。
+import io as _io
+for _s in ('stdout', 'stderr'):
+    _stream = getattr(sys, _s, None)
+    if _stream is None:
+        setattr(sys, _s, open(os.devnull, 'w', encoding='utf-8', errors='replace'))
+        continue
+    try:
+        _stream.reconfigure(encoding='utf-8', errors='replace')
+    except Exception:
+        try:
+            _buf = getattr(_stream, 'buffer', None)
+            if _buf is not None:
+                setattr(sys, _s, _io.TextIOWrapper(_buf, encoding='utf-8', errors='replace'))
+        except Exception:
+            pass
+
 # 加入路徑（使用相對路徑，避免硬編碼磁碟機代號）
 current_dir = os.path.dirname(os.path.abspath(__file__))
 project_root = os.path.dirname(os.path.dirname(current_dir))  # A 目錄
@@ -383,12 +401,18 @@ class TelereportGUI:
         source_frame = ModernFrame(left_panel, title="\U0001F4C1 資料來源")
         source_frame.pack(fill=tk.X, padx=4, pady=(4, 6))
 
+        # 路徑列：可編輯的路徑欄 + 「前往」按鈕（可手動輸入/貼上路徑後前往）
+        path_row = tk.Frame(source_frame, bg=ModernStyle.BG_LIGHT)
+        path_row.pack(fill=tk.X, pady=(0, 8))
         self.source_entry = tk.Entry(
-            source_frame, textvariable=self.folder_path,
-            state='readonly', font=("Microsoft JhengHei", 10),
+            path_row, textvariable=self.folder_path,
+            font=("Microsoft JhengHei", 10),
             bg=ModernStyle.BG_LIGHT, relief="solid", bd=1
         )
-        self.source_entry.pack(fill=tk.X, pady=(0, 8))
+        self.source_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.source_entry.bind('<Return>', lambda e: self.go_to_path())  # Enter 直接前往
+        self.go_btn = ModernButton(path_row, text="前往", command=self.go_to_path, style="secondary")
+        self.go_btn.pack(side=tk.LEFT, padx=(4, 0))
 
         btn_row = tk.Frame(source_frame, bg=ModernStyle.BG_LIGHT)
         btn_row.pack(fill=tk.X)
@@ -693,6 +717,29 @@ class TelereportGUI:
         for item in self.file_tree.get_children():
             self.file_tree.item(item, open=False)
 
+    def go_to_path(self):
+        """前往路徑欄輸入的位置：資料夾→掃描；單一 PDF→當單檔處理"""
+        if self.scanning:
+            self.log("掃描進行中，請先完成或中斷", "WARNING")
+            return
+        p = (self.folder_path.get() or "").strip().strip('"').strip("'")
+        if not p:
+            messagebox.showwarning("路徑為空", "請先在路徑欄輸入或貼上資料夾路徑，再按「前往」。")
+            return
+        if os.path.isdir(p):
+            self.source_mode = "folder"
+            self.folder_path.set(p)
+            self.last_dir = p
+            self.log(f"前往資料夾：{p}", "INFO")
+            self.scan_folder()
+        elif os.path.isfile(p) and p.lower().endswith('.pdf'):
+            self.source_mode = "files"
+            self.last_dir = os.path.dirname(p)
+            self.log(f"前往檔案：{p}", "INFO")
+            self.scan_files([p])
+        else:
+            messagebox.showerror("找不到路徑", f"找不到這個資料夾或 PDF 檔案：\n{p}\n\n請確認路徑是否正確。")
+
     def select_folder(self):
         """選擇資料夾"""
         folder = filedialog.askdirectory(title="選擇電傳謄本資料夾", initialdir=self.last_dir)
@@ -724,32 +771,26 @@ class TelereportGUI:
             self.scan_files(files)
 
     def mainpy_startup_prompt(self):
-        """由 main.py（地籍資料查詢系統）啟動時，詢問是否配合處理
-        「全功能地籍資料查詢」下載的電傳謄本，並自動勾選 JSON + 總覽、掃描下載資料夾。"""
+        """由 main.py（地籍資料查詢系統）啟動時，詢問是否配合主程式，並自動勾選 JSON + 總覽。
+        （不自動掃描；使用者自行「選擇資料夾/檔案」，對話框會開在程式所在目錄）"""
         if not self.base_dir:
             return
-        download_dir = os.path.join(self.base_dir, "下載的謄本")
         msg = (
             "偵測到由「地籍資料查詢系統」啟動。\n\n"
-            "要配合處理「全功能地籍資料查詢」下載的電傳謄本嗎？\n\n"
-            f"掃描位置：{download_dir}\n\n"
-            "選「是」會自動勾選【JSON】與【地段總覽】，並掃描上述資料夾；\n"
-            "處理後關閉本程式，主程式會自動載入結果到物件編輯。"
+            "要配合主程式處理電傳謄本嗎？\n\n"
+            "選「是」會自動勾選【JSON】與【地段總覽】（主程式物件編輯需要）；\n"
+            "處理後關閉本程式，主程式會自動載入結果到物件編輯。\n\n"
+            "（不會自動掃描；請自行「選擇資料夾/檔案」或在路徑欄輸入後按「前往」）"
         )
         if not messagebox.askyesno("配合地籍資料查詢系統", msg):
             return
-        # 自動勾選 JSON + 總覽（main.py 物件編輯需要）
+        # 配合主程式模式：只保留 JSON + 地段總覽，其餘取消（不自動掃描）
         self.out_json.set(True)
         self.out_summary.set(True)
-        if os.path.isdir(download_dir):
-            self.source_mode = "folder"
-            self.folder_path.set(download_dir)
-            self.last_dir = download_dir
-            self.scan_folder()
-        else:
-            messagebox.showinfo(
-                "找不到下載資料夾",
-                f"找不到：{download_dir}\n\n請改用「選擇資料夾」手動指定電傳謄本所在位置。")
+        self.out_txt.set(False)
+        self.out_xlsx.set(False)
+        self.out_individual.set(False)
+        self.log("已切換為配合主程式模式：只輸出 JSON + 地段總覽", "INFO")
 
     def scan_folder(self):
         """選擇資料夾後，搜尋 PDF 並交由背景掃描（可暫停/中斷）"""
@@ -782,7 +823,7 @@ class TelereportGUI:
     # ===== 背景掃描（載入分組）：可暫停/中斷 =====
     def _set_source_buttons_state(self, state):
         """掃描期間禁用/啟用來源選擇與全選按鈕"""
-        for attr in ('left_folder_btn', 'left_files_btn', 'check_all_btn', 'uncheck_all_btn'):
+        for attr in ('left_folder_btn', 'left_files_btn', 'go_btn', 'check_all_btn', 'uncheck_all_btn'):
             btn = getattr(self, attr, None)
             if btn is not None:
                 try:
@@ -1644,7 +1685,7 @@ def main():
 
     root = tk.Tk()
     app = TelereportGUI(root, base_dir=args.base_dir)
-    # 由 main.py 啟動時，視窗顯示後彈出「是否配合處理電傳謄本」詢問
+    # 由 main.py 啟動時，視窗顯示後彈出「是否配合主程式」提示（會勾選 JSON+總覽，但不自動掃描）
     if args.base_dir:
         root.after(400, app.mainpy_startup_prompt)
     root.mainloop()

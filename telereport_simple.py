@@ -32,7 +32,7 @@ import re
 # ============================================================
 # 版本（唯一來源）。GUI / 其他模組請 import 此常數，勿各自寫死。
 # ============================================================
-__version__ = "2.7.0"
+__version__ = "2.7.1"
 
 # 導入地段名稱映射表
 try:
@@ -1782,10 +1782,15 @@ class TelereportFieldExtractor:
         fields = {}
 
         # 判斷是土地他項權利部還是建物他項權利部
-        # 注意：需要排除「地上建物建號」這種土地謄本的欄位
+        # 注意：需排除「地上建物建號」「共同擔保建號」這些土地他項也會出現的欄位，
+        #       以免土地他項被誤判成建物（會導致地號擷取被跳過、分組錯誤）。
         has_building_section = "建物他項權利" in text
-        has_building_number = bool(re.search(r'(?<!地上建物)建號', text))
-        is_building = has_building_section or has_building_number
+        has_land_section = "土地他項權利" in text
+        has_building_number = bool(re.search(r'(?<!地上建物)(?<!共同擔保)建號', text))
+        if has_land_section and not has_building_section:
+            is_building = False   # 明確是土地他項 → 以標頭為準
+        else:
+            is_building = has_building_section or has_building_number
 
         # 縣市名稱（他項權利部使用"縣市名稱"而非"縣市"）
         # 支援同行格式：縣市名稱 高雄市
