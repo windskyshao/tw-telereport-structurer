@@ -149,6 +149,153 @@ class ScreenUtils:
         return int(x), int(y)
 
 
+# ==================== 自訂大字級對話框（取代 messagebox） ====================
+# Windows 的 tkinter.messagebox 不吃字型設定，文字一律偏小；改用自訂 Toplevel，
+# 字級可控、彈窗依內容自動加大。API 與 messagebox 相容（showinfo/showwarning/
+# showerror/askyesno/askyesnocancel），呼叫端只要把 _BigBox. 換成 _BigBox. 即可。
+_APP_ROOT = None  # App 啟動時設為主視窗，給對話框當父視窗/置中用
+
+
+def _big_dialog(title, message, icon="info", buttons=(("確定", "ok", True),),
+                close_value=None, parent=None):
+    """大字級模態對話框。buttons=[(顯示文字, 回傳值, 是否預設鈕)]，回傳被點按鈕的值。"""
+    root = parent or _APP_ROOT or tk._default_root
+    win = tk.Toplevel(root)
+    win.title(title)
+    win.configure(bg="#FFFFFF")
+    win.resizable(False, False)
+    try:
+        win.transient(root)
+    except Exception:
+        pass
+    result = {"v": close_value}
+
+    ICONS = {"info": "ℹ️", "warning": "⚠️",
+             "error": "❌", "question": "❓"}
+    emoji = ICONS.get(icon, ICONS["info"])
+
+    body = tk.Frame(win, bg="#FFFFFF")
+    body.pack(fill="both", expand=True, padx=26, pady=(22, 16))
+    tk.Label(body, text=emoji, font=("Segoe UI Emoji", 30), bg="#FFFFFF").pack(
+        side="left", anchor="n", padx=(0, 18))
+    tk.Label(body, text=message, font=("Microsoft JhengHei", 14), bg="#FFFFFF",
+             justify="left", wraplength=560).pack(side="left", anchor="n", fill="both", expand=True)
+
+    bar = tk.Frame(win, bg="#F0F0F0")
+    bar.pack(fill="x")
+    inner = tk.Frame(bar, bg="#F0F0F0")
+    inner.pack(side="right", padx=16, pady=12)
+
+    def _close(val):
+        result["v"] = val
+        win.destroy()
+
+    default_btn = None
+    for text, value, is_default in buttons:
+        if is_default:
+            bg, fg, abg, weight = "#E67E22", "white", "#D35400", "bold"
+        else:
+            bg, fg, abg, weight = "#E0E0E0", "#333333", "#CFCFCF", "normal"
+        b = tk.Button(inner, text=text, font=("Microsoft JhengHei", 13, weight),
+                      width=8, command=lambda v=value: _close(v), bg=bg, fg=fg,
+                      activebackground=abg, activeforeground=fg, relief="flat", bd=0,
+                      padx=12, pady=7, cursor="hand2")
+        b.pack(side="left", padx=6)
+        if is_default and default_btn is None:
+            default_btn = b
+
+    _default_val = next((v for (_t, v, _d) in buttons if _d),
+                        buttons[0][1] if buttons else close_value)
+    win.bind("<Return>", lambda e: _close(_default_val))
+    win.bind("<Escape>", lambda e: _close(close_value))
+
+    win.update_idletasks()
+    w, h = win.winfo_reqwidth(), win.winfo_reqheight()
+    try:
+        if root is not None and root.winfo_viewable():
+            x = root.winfo_rootx() + (root.winfo_width() - w) // 2
+            y = root.winfo_rooty() + (root.winfo_height() - h) // 2
+        else:
+            x = (win.winfo_screenwidth() - w) // 2
+            y = (win.winfo_screenheight() - h) // 3
+    except Exception:
+        x = (win.winfo_screenwidth() - w) // 2
+        y = (win.winfo_screenheight() - h) // 3
+    win.geometry(f"+{max(0, x)}+{max(0, y)}")
+
+    if default_btn is not None:
+        default_btn.focus_set()
+    try:
+        win.grab_set()
+    except Exception:
+        pass
+    win.wait_window()
+    return result["v"]
+
+
+class _BigBox:
+    """messagebox 相容介面（大字級版）。"""
+    @staticmethod
+    def showinfo(title, message, **kw):
+        return _big_dialog(title, message, "info", [("確定", "ok", True)], close_value="ok")
+
+    @staticmethod
+    def showwarning(title, message, **kw):
+        return _big_dialog(title, message, "warning", [("確定", "ok", True)], close_value="ok")
+
+    @staticmethod
+    def showerror(title, message, **kw):
+        return _big_dialog(title, message, "error", [("確定", "ok", True)], close_value="ok")
+
+    @staticmethod
+    def askyesno(title, message, default=True, **kw):
+        # default=True → 預設鈕為「是」；default=False → 預設鈕為「否」
+        btns = [("是(Y)", True, default is True), ("否(N)", False, default is False)]
+        return _big_dialog(title, message, "question", btns, close_value=False) is True
+
+    @staticmethod
+    def askyesnocancel(title, message, **kw):
+        return _big_dialog(title, message, "question",
+                           [("是(Y)", True, True), ("否(N)", False, False), ("取消", None, False)],
+                           close_value=None)
+
+
+# ==================== 自訂進度條（顏色 100% 可控） ====================
+class ColorProgressBar(tk.Frame):
+    """不靠 ttk 主題的進度條（Windows 原生主題會忽略 ttk 進度條的顏色）。
+    用法與 ttk.Progressbar 相容：pb['value'] = 0~100；換色用 pb.set_color('#...')。"""
+
+    def __init__(self, master, height=24, trough="#FDE8D0", color="#27AE60", **kw):
+        super().__init__(master, bg=trough, height=height,
+                         highlightthickness=1, highlightbackground="#E3C8A8", **kw)
+        self.pack_propagate(False)
+        self._value = 0.0
+        self._bar = tk.Frame(self, bg=color)
+        self._bar.place(x=0, y=0, relheight=1.0, relwidth=0.0)
+
+    def __setitem__(self, key, val):
+        if key == 'value':
+            try:
+                v = max(0.0, min(100.0, float(val)))
+            except Exception:
+                v = 0.0
+            self._value = v
+            self._bar.place_configure(relwidth=v / 100.0)
+
+    def __getitem__(self, key):
+        return self._value if key == 'value' else None
+
+    def set_color(self, color):
+        self._bar.config(bg=color)
+
+    def config(self, **kw):
+        kw.pop('style', None)   # 相容舊呼叫（原本傳 style=...）；改用 set_color
+        kw.pop('mode', None)
+        if kw:
+            super().config(**kw)
+    configure = config
+
+
 # ==================== 現代化樣式設定 ====================
 class ModernStyle:
     """現代化UI樣式 - 暖橘色主題"""
@@ -172,10 +319,10 @@ class ModernStyle:
     TEXT_LIGHT = "#FFFFFF"
 
     # 字體
-    FONT_MAIN = ("Segoe UI", 11)
-    FONT_HEADER = ("Segoe UI", 13, "bold")
-    FONT_TITLE = ("Segoe UI", 18, "bold")
-    FONT_CODE = ("Consolas", 10)
+    FONT_MAIN = ("Segoe UI", 14)
+    FONT_HEADER = ("Segoe UI", 16, "bold")
+    FONT_TITLE = ("Segoe UI", 22, "bold")
+    FONT_CODE = ("Consolas", 13)
 
     @classmethod
     def configure_ttk_style(cls):
@@ -184,24 +331,37 @@ class ModernStyle:
 
         # Treeview 樣式
         style.configure("Modern.Treeview",
-                        font=("Microsoft JhengHei", 10),
-                        rowheight=28,
+                        font=("Microsoft JhengHei", 13),
+                        rowheight=36,
                         background=cls.BG_LIGHT,
                         fieldbackground=cls.BG_LIGHT,
                         foreground=cls.TEXT_PRIMARY)
         style.configure("Modern.Treeview.Heading",
-                        font=("Microsoft JhengHei", 11, "bold"),
+                        font=("Microsoft JhengHei", 14, "bold"),
                         background=cls.BG_SECONDARY,
                         foreground=cls.TEXT_PRIMARY)
         style.map("Modern.Treeview",
                   background=[("selected", cls.PRIMARY)],
                   foreground=[("selected", cls.TEXT_LIGHT)])
 
-        # 進度條樣式
-        style.configure("Modern.Horizontal.TProgressbar",
-                        thickness=24,
-                        troughcolor=cls.BG_SECONDARY,
-                        background=cls.PRIMARY)
+        # 進度條樣式：Windows 原生主題(vista)會忽略 background（進度條永遠是原生綠），
+        # 借用 clam 主題的進度條元件，才能讓「掃描=綠、處理=藍」的顏色生效。
+        try:
+            style.element_create('colored.pbar', 'from', 'clam')
+        except Exception:
+            pass  # 已建立過（重複呼叫）就略過
+        _pbar_layout = [('Horizontal.Progressbar.trough',
+                         {'children': [('Horizontal.Progressbar.colored.pbar',
+                                        {'side': 'left', 'sticky': 'ns'})],
+                          'sticky': 'nswe'})]
+        for _nm, _col in (("Modern.Horizontal.TProgressbar", cls.SUCCESS),
+                          ("Scan.Horizontal.TProgressbar", cls.SUCCESS),    # 掃描=綠
+                          ("Process.Horizontal.TProgressbar", cls.INFO)):   # 處理=藍
+            try:
+                style.layout(_nm, _pbar_layout)
+            except Exception:
+                pass
+            style.configure(_nm, thickness=24, troughcolor=cls.BG_SECONDARY, background=_col)
 
         # PanedWindow 樣式
         style.configure("Modern.TPanedwindow",
@@ -300,6 +460,20 @@ class TelereportGUI:
 
     def __init__(self, root, base_dir=None):
         self.root = root
+        global _APP_ROOT
+        _APP_ROOT = root  # 給自訂大字對話框當父視窗/置中用
+        # 放大 tkinter 具名預設字型 → 所有標準彈窗(messagebox)及用預設字的元件文字一起變大，
+        # 且 messagebox 會自動依字型加大尺寸（解決「彈窗字太小、彈窗也沒跟著放大」）。
+        try:
+            import tkinter.font as _tkfont
+            for _fn in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont",
+                        "TkCaptionFont", "TkSmallCaptionFont", "TkTooltipFont", "TkIconFont"):
+                try:
+                    _tkfont.nametofont(_fn).configure(size=13)
+                except Exception:
+                    pass
+        except Exception:
+            pass
         # base_dir：由 main.py 以 --base-dir 傳入時，trans_*.json 會另存一份到 <base_dir>\output\
         # 供 main.py 物件編輯自動載入；獨立執行（無 base_dir）時維持原本輸出行為。
         self.base_dir = base_dir
@@ -307,12 +481,12 @@ class TelereportGUI:
 
         # 使用 ScreenUtils 計算最佳視窗大小
         window_info = ScreenUtils.calculate_optimal_window_size(
-            target_width=1200, target_height=750, margin=50
+            target_width=1340, target_height=860, margin=50
         )
         self.root.geometry(
             f"{window_info['width']}x{window_info['height']}+{window_info['x']}+{window_info['y']}"
         )
-        self.root.minsize(900, 600)
+        self.root.minsize(1040, 720)
         self.root.configure(bg=ModernStyle.BG_PRIMARY)
 
         # 變數
@@ -367,14 +541,14 @@ class TelereportGUI:
         """建立使用者介面"""
 
         # ===== 頂部：標題列 =====
-        header_frame = tk.Frame(self.root, bg=ModernStyle.PRIMARY, height=60)
+        header_frame = tk.Frame(self.root, bg=ModernStyle.PRIMARY, height=78)
         header_frame.pack(fill=tk.X)
         header_frame.pack_propagate(False)
 
         title_label = tk.Label(
             header_frame,
             text="\U0001F4C4 電傳謄本結構化程式",
-            font=("Segoe UI", 18, "bold"),
+            font=("Segoe UI", 22, "bold"),
             bg=ModernStyle.PRIMARY,
             fg=ModernStyle.TEXT_LIGHT
         )
@@ -383,7 +557,7 @@ class TelereportGUI:
         version_label = tk.Label(
             header_frame,
             text=f"v{TELEREPORT_VERSION}",
-            font=("Segoe UI", 11),
+            font=("Segoe UI", 14),
             bg=ModernStyle.PRIMARY,
             fg="#FDEBD0"
         )
@@ -394,8 +568,8 @@ class TelereportGUI:
         main_paned.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
 
         # ----- 左側面板（資料來源 + 日誌） -----
-        left_panel = tk.Frame(main_paned, bg=ModernStyle.BG_PRIMARY, width=280)
-        main_paned.add(left_panel, weight=0)
+        left_panel = tk.Frame(main_paned, bg=ModernStyle.BG_PRIMARY, width=440)
+        main_paned.add(left_panel, weight=1)
 
         # 資料來源區塊
         source_frame = ModernFrame(left_panel, title="\U0001F4C1 資料來源")
@@ -406,7 +580,7 @@ class TelereportGUI:
         path_row.pack(fill=tk.X, pady=(0, 8))
         self.source_entry = tk.Entry(
             path_row, textvariable=self.folder_path,
-            font=("Microsoft JhengHei", 10),
+            font=("Microsoft JhengHei", 13),
             bg=ModernStyle.BG_LIGHT, relief="solid", bd=1
         )
         self.source_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
@@ -438,7 +612,7 @@ class TelereportGUI:
         self.log_text = scrolledtext.ScrolledText(
             log_frame,
             height=8,
-            font=("Consolas", 10),
+            font=("Consolas", 13),
             wrap=tk.WORD,
             bg=ModernStyle.BG_LIGHT,
             relief="solid",
@@ -447,7 +621,7 @@ class TelereportGUI:
         self.log_text.pack(fill=tk.BOTH, expand=True)
 
         # ----- 中央面板（Treeview 檔案列表） -----
-        center_panel = tk.Frame(main_paned, bg=ModernStyle.BG_PRIMARY)
+        center_panel = tk.Frame(main_paned, bg=ModernStyle.BG_PRIMARY, width=440)
         main_paned.add(center_panel, weight=1)
 
         file_frame = ModernFrame(center_panel, title="\U0001F4CB PDF 檔案列表（按地號分組）")
@@ -481,9 +655,9 @@ class TelereportGUI:
         self.file_tree.heading('type', text='類型', anchor=tk.W)
         self.file_tree.heading('status', text='狀態', anchor=tk.W)
 
-        self.file_tree.column('#0', width=400)
+        self.file_tree.column('#0', width=360)
         self.file_tree.column('type', width=150)
-        self.file_tree.column('status', width=100)
+        self.file_tree.column('status', width=200)
 
         # 綁定右鍵選單和 Delete 鍵
         self.file_tree.bind('<Button-3>', self._show_context_menu)
@@ -503,8 +677,14 @@ class TelereportGUI:
         self.context_menu.add_command(label="\U0001F4C1 全部收合", command=self._collapse_all)
 
         # ----- 右側面板（統計 + 進度 + 操作） -----
-        right_panel = tk.Frame(main_paned, bg=ModernStyle.BG_PRIMARY, width=200)
+        right_panel = tk.Frame(main_paned, bg=ModernStyle.BG_PRIMARY, width=240)
         main_paned.add(right_panel, weight=0)
+
+        # 強制「左欄(處理日誌)＝中欄(檔案列表)」等寬：weight 相同不夠（兩欄自然寬度不同），
+        # 視窗每次改變大小（含最大化）時，把分隔線重新設到中點 → 兩欄一定一樣寬。
+        self._main_paned = main_paned
+        self._right_panel_w = 240
+        main_paned.bind('<Configure>', self._balance_panes)
 
         # 統計資訊
         stats_frame = ModernFrame(right_panel, title="\U0001F4CA 統計資訊")
@@ -514,7 +694,7 @@ class TelereportGUI:
             stats_frame,
             text="PDF 檔案數：0\n地號數量：0",
             justify=tk.LEFT,
-            font=("Microsoft JhengHei", 11),
+            font=("Microsoft JhengHei", 14),
             bg=ModernStyle.BG_LIGHT,
             fg=ModernStyle.TEXT_PRIMARY
         )
@@ -524,16 +704,15 @@ class TelereportGUI:
         progress_frame = ModernFrame(right_panel, title="\U0001F4C8 進度")
         progress_frame.pack(fill=tk.X, padx=4, pady=(6, 6))
 
-        self.progress_bar = ttk.Progressbar(
-            progress_frame, mode='determinate',
-            style="Modern.Horizontal.TProgressbar"
+        self.progress_bar = ColorProgressBar(
+            progress_frame, height=24, color=ModernStyle.SUCCESS  # 預設綠（掃描色）
         )
         self.progress_bar.pack(fill=tk.X, pady=(0, 5))
 
         self.progress_label = tk.Label(
             progress_frame,
             text="等待開始...",
-            font=("Microsoft JhengHei", 10),
+            font=("Microsoft JhengHei", 13),
             bg=ModernStyle.BG_LIGHT,
             fg=ModernStyle.TEXT_SECONDARY
         )
@@ -546,7 +725,7 @@ class TelereportGUI:
             tk.Checkbutton(
                 parent, text=label, variable=var,
                 onvalue=True, offvalue=False,
-                font=("Microsoft JhengHei", 10),
+                font=("Microsoft JhengHei", 13),
                 bg=ModernStyle.BG_LIGHT, fg=ModernStyle.TEXT_PRIMARY,
                 activebackground=ModernStyle.BG_LIGHT, anchor=tk.W,
                 selectcolor=ModernStyle.BG_LIGHT
@@ -606,7 +785,7 @@ class TelereportGUI:
         ).pack(fill=tk.X)
 
         # ===== 底部：狀態列 =====
-        footer_frame = tk.Frame(self.root, bg=ModernStyle.BG_SECONDARY, height=30)
+        footer_frame = tk.Frame(self.root, bg=ModernStyle.BG_SECONDARY, height=42)
         footer_frame.pack(fill=tk.X, side=tk.BOTTOM)
         footer_frame.pack_propagate(False)
 
@@ -614,7 +793,7 @@ class TelereportGUI:
             footer_frame,
             text="就緒",
             anchor=tk.W,
-            font=("Microsoft JhengHei", 10),
+            font=("Microsoft JhengHei", 13),
             bg=ModernStyle.BG_SECONDARY,
             fg=ModernStyle.TEXT_SECONDARY
         )
@@ -624,7 +803,7 @@ class TelereportGUI:
             footer_frame,
             text=f"電傳謄本結構化程式 v{TELEREPORT_VERSION}",
             anchor=tk.E,
-            font=("Segoe UI", 9),
+            font=("Segoe UI", 12),
             bg=ModernStyle.BG_SECONDARY,
             fg=ModernStyle.TEXT_SECONDARY
         )
@@ -724,7 +903,7 @@ class TelereportGUI:
             return
         p = (self.folder_path.get() or "").strip().strip('"').strip("'")
         if not p:
-            messagebox.showwarning("路徑為空", "請先在路徑欄輸入或貼上資料夾路徑，再按「前往」。")
+            _BigBox.showwarning("路徑為空", "請先在路徑欄輸入或貼上資料夾路徑，再按「前往」。")
             return
         if os.path.isdir(p):
             self.source_mode = "folder"
@@ -738,7 +917,22 @@ class TelereportGUI:
             self.log(f"前往檔案：{p}", "INFO")
             self.scan_files([p])
         else:
-            messagebox.showerror("找不到路徑", f"找不到這個資料夾或 PDF 檔案：\n{p}\n\n請確認路徑是否正確。")
+            _BigBox.showerror("找不到路徑", f"找不到這個資料夾或 PDF 檔案：\n{p}\n\n請確認路徑是否正確。")
+
+    def apply_source_dir(self, source_dir):
+        """由 main.py 以 --source-dir 帶入：預設開啟指定資料夾（通常是案件的「0.謄本」）並自動掃描。"""
+        try:
+            if source_dir and os.path.isdir(source_dir):
+                self.last_dir = source_dir
+                self.source_mode = "folder"
+                self.folder_path.set(source_dir)
+                self.log(f"預設開啟資料夾（0.謄本）：{source_dir}", "INFO")
+                self.scan_folder()
+        except Exception as e:
+            try:
+                self.log(f"套用預設資料夾失敗：{e}", "WARN")
+            except Exception:
+                pass
 
     def select_folder(self):
         """選擇資料夾"""
@@ -782,7 +976,7 @@ class TelereportGUI:
             "處理後關閉本程式，主程式會自動載入結果到物件編輯。\n\n"
             "（不會自動掃描；請自行「選擇資料夾/檔案」或在路徑欄輸入後按「前往」）"
         )
-        if not messagebox.askyesno("配合地籍資料查詢系統", msg):
+        if not _BigBox.askyesno("配合地籍資料查詢系統", msg):
             return
         # 配合主程式模式：只保留 JSON + 地段總覽，其餘取消（不自動掃描）
         self.out_json.set(True)
@@ -839,7 +1033,7 @@ class TelereportGUI:
         n = len(pdf_files)
         # 載入前提示（檔案/資料夾過多時）
         if n > self.SCAN_WARN_THRESHOLD:
-            if not messagebox.askyesno(
+            if not _BigBox.askyesno(
                 "檔案較多，確認掃描",
                 f"找到 {n} 個 PDF 檔案。\n\n掃描需要逐檔讀取內容來分組，數量多時可能需要數分鐘。\n"
                 f"（過程中可隨時「暫停」或「中斷」）\n\n要開始掃描嗎？"):
@@ -864,6 +1058,7 @@ class TelereportGUI:
         self.pause_event.set()
         self._set_source_buttons_state(tk.DISABLED)
         self._enter_running_mode()
+        self.progress_bar.set_color(ModernStyle.SUCCESS)  # 掃描=綠
         self.progress_bar['value'] = 0
         self.progress_label.config(text=f"準備掃描 {n} 個檔案...")
         self.status_label.config(text="掃描中...")
@@ -942,10 +1137,17 @@ class TelereportGUI:
             note, ok = self._lot_check_note(files)
             if not ok:
                 incomplete += 1
+            # 地號列的「類型」欄補上類別（土地/建物），不再空白
+            _cats = []
+            for f in files:
+                c = (f.get('類別', '') or '').strip()
+                if c and c not in _cats:
+                    _cats.append(c)
+            cat_str = '·'.join(_cats)  # 例：土地 / 建物 / 土地·建物
             # 前綴 ☑（預設勾選）；使用者可點擊切換成 ☐ 表示不處理
             lot_node = self.file_tree.insert(
                 '', tk.END, text=f"{self.CHECK_ON}  📌 {lot_id}",
-                values=('', f"{len(files)}檔 {note}"), open=False,
+                values=(cat_str, f"{len(files)}檔 {note}"), open=False,
                 tags=() if ok else ('lot_missing',))
             self.node_to_lot[lot_node] = lot_id
             for file_info in files:
@@ -988,12 +1190,33 @@ class TelereportGUI:
         missing = []
         for cat, subs in by_cat.items():
             if '標示部' not in subs:
-                missing.append(f"缺{cat}標示部")
+                missing.append(f"缺{cat}標示")
             if '所有權部' not in subs:
-                missing.append(f"缺{cat}所有權部")
+                missing.append(f"缺{cat}所有")
+        # 列出實際存在的分部，用簡稱（標示 / 所有 / 他項），固定順序、去重
+        SHORT = {'標示部': '標示', '所有權部': '所有', '他項權利部': '他項'}
+        present = [short for full, short in SHORT.items()
+                   if any(full in subs for subs in by_cat.values())]
         if missing:
             return "⚠ " + "、".join(missing), False
-        return "✓ 標示部+所有權部", True
+        return "✓ " + ",".join(present), True
+
+    def _balance_panes(self, event=None):
+        """讓左欄(處理日誌)與中欄(檔案列表)永遠等寬（右欄固定寬）。
+        視窗每次 resize/最大化時，把兩條分隔線重設到「中點」與「總寬-右欄寬」。"""
+        try:
+            pw = self._main_paned
+            total = pw.winfo_width()
+            if total <= 50:
+                return
+            avail = max(200, total - self._right_panel_w)
+            half = avail // 2
+            if abs(pw.sashpos(0) - half) > 2:
+                pw.sashpos(0, half)
+            if abs(pw.sashpos(1) - avail) > 2:
+                pw.sashpos(1, avail)
+        except Exception:
+            pass
 
     # ===== 地號清單勾選機制 =====
     def _on_tree_click(self, event):
@@ -1011,14 +1234,14 @@ class TelereportGUI:
         if row and row in self.node_to_file:
             path = self.node_to_file[row]
             if not os.path.exists(path):
-                messagebox.showwarning("檔案不存在", f"找不到檔案：\n{path}")
+                _BigBox.showwarning("檔案不存在", f"找不到檔案：\n{path}")
                 return
             try:
                 os.startfile(path)  # Windows：用系統預設程式開啟
                 self.log(f"已開啟檔案：{os.path.basename(path)}", "INFO")
             except Exception as e:
                 self.log(f"無法開啟檔案：{e}", "ERROR")
-                messagebox.showerror("開啟失敗", f"無法開啟檔案：\n{path}\n\n{e}")
+                _BigBox.showerror("開啟失敗", f"無法開啟檔案：\n{path}\n\n{e}")
 
     def _toggle_check(self, node):
         txt = self.file_tree.item(node, 'text')
@@ -1099,7 +1322,7 @@ class TelereportGUI:
             self.log("使用者要求中斷掃描...", "WARNING")
             self.stop_btn.config(state=tk.DISABLED, text="中斷中...")
         elif self.processing:
-            if messagebox.askyesno("確認中斷",
+            if _BigBox.askyesno("確認中斷",
                                    "確定要中斷處理嗎？\n\n已處理的檔案會保留，但總覽檔案可能不完整。"):
                 self.abort_processing = True
                 self.pause_event.set()
@@ -1117,7 +1340,7 @@ class TelereportGUI:
             msg = f"目前已暫停（{phase}）。\n\n是(Yes)＝繼續執行\n否(No)＝中斷\n取消＝維持暫停"
         else:
             msg = f"{phase}進行中。\n\n是(Yes)＝暫停\n否(No)＝中斷\n取消＝繼續執行"
-        ans = messagebox.askyesnocancel("執行控制", msg)
+        ans = _BigBox.askyesnocancel("執行控制", msg)
         if ans is None:
             return  # 取消：不動作
         if ans is True:
@@ -1187,22 +1410,22 @@ class TelereportGUI:
             return
 
         if not self.lot_groups:
-            messagebox.showwarning("警告", "請先選擇資料夾並掃描 PDF 檔案")
+            _BigBox.showwarning("警告", "請先選擇資料夾並掃描 PDF 檔案")
             return
 
         # 至少要勾選一種輸出格式、且至少一種範圍（由 main.py 啟動時 trans 回流檔仍會輸出，故放行）
         if not self.base_dir:
             if not (self.out_json.get() or self.out_txt.get() or self.out_xlsx.get()):
-                messagebox.showwarning("未選輸出格式", "請至少勾選一種輸出格式（JSON / TXT / Excel）。")
+                _BigBox.showwarning("未選輸出格式", "請至少勾選一種輸出格式（JSON / TXT / Excel）。")
                 return
             if not (self.out_individual.get() or self.out_summary.get()):
-                messagebox.showwarning("未選輸出範圍", "請至少勾選一種輸出範圍（個別地號檔 / 地段總覽檔）。")
+                _BigBox.showwarning("未選輸出範圍", "請至少勾選一種輸出範圍（個別地號檔 / 地段總覽檔）。")
                 return
 
         # 只處理「已勾選」的地號
         checked_ids = self._get_checked_lot_ids()
         if not checked_ids:
-            messagebox.showwarning("沒有勾選地號", "目前沒有勾選任何地號。\n\n請在中間清單點選要處理的地號（☑），或按右側「全選」。")
+            _BigBox.showwarning("沒有勾選地號", "目前沒有勾選任何地號。\n\n請在中間清單點選要處理的地號（☑），或按右側「全選」。")
             return
         self.lots_to_process = {lid: self.lot_groups[lid] for lid in checked_ids if lid in self.lot_groups}
 
@@ -1213,7 +1436,7 @@ class TelereportGUI:
         if incomplete:
             preview = "\n".join(f"  • {lid}（{note.lstrip('⚠ ')}）" for lid, note in incomplete[:8])
             more = f"\n  …等共 {len(incomplete)} 個" if len(incomplete) > 8 else ""
-            ans = messagebox.askyesnocancel(
+            ans = _BigBox.askyesnocancel(
                 "部分地號缺基本分部",
                 f"勾選要處理的地號中，有 {len(incomplete)} 個缺少基本分部（標示部或所有權部）：\n\n"
                 f"{preview}{more}\n\n"
@@ -1226,13 +1449,13 @@ class TelereportGUI:
                 for lid, _ in incomplete:
                     self.lots_to_process.pop(lid, None)
                 if not self.lots_to_process:
-                    messagebox.showinfo("無可處理地號", "排除缺基本分部的地號後，已沒有可處理的地號。")
+                    _BigBox.showinfo("無可處理地號", "排除缺基本分部的地號後，已沒有可處理的地號。")
                     return
 
         pdf_count = sum(len(v) for v in self.lots_to_process.values())
 
         # 確認（顯示實際要處理的勾選數）
-        result = messagebox.askyesno(
+        result = _BigBox.askyesno(
             "確認",
             f"即將處理已勾選的 {len(self.lots_to_process)} 個地號"
             f"（共 {pdf_count} 個 PDF；未勾選的 {len(self.lot_groups) - len(self.lots_to_process)} 個地號略過）\n\n是否繼續？"
@@ -1247,6 +1470,8 @@ class TelereportGUI:
         self.pause_event.set()
         self._set_source_buttons_state(tk.DISABLED)
         self._enter_running_mode()
+        self.progress_bar.set_color(ModernStyle.INFO)  # 處理=藍
+        self.progress_bar['value'] = 0
         thread = threading.Thread(target=self.process_all_lots, daemon=True)
         thread.start()
 
@@ -1632,14 +1857,26 @@ class TelereportGUI:
             msg = f"成功處理：{success} 個地號\n失敗：{failed} 個地號\n\n"
 
         if output_dir:
-            msg += f"結果已儲存至：\n{output_dir}\n\n"
-            msg += "包含：\n"
-            msg += "  ✓ 個別地號（JSON/TXT/Excel）\n"
-            msg += "  ✓ 總覽檔案（JSON/TXT/Excel）"
+            # 依實際勾選的格式顯示（不再寫死 JSON/TXT/Excel）
+            fmts = []
+            if self.out_json.get():
+                fmts.append("JSON")
+            if self.out_txt.get():
+                fmts.append("TXT")
+            if self.out_xlsx.get():
+                fmts.append("Excel")
+            fmt_str = "/".join(fmts) if fmts else "（未選格式）"
+            msg += f"結果已儲存至：\n{output_dir}\n\n包含：\n"
+            if self.out_individual.get():
+                msg += f"  ✓ 個別地號（{fmt_str}）\n"
+            if self.out_summary.get():
+                msg += f"  ✓ 總覽檔案（{fmt_str}）\n"
+            msg += "\n是否開啟輸出資料夾？"
+            if _BigBox.askyesno(title, msg, default=False):  # 預設「否」
+                self.open_output_folder()
         else:
             msg += "結果已儲存"
-
-        messagebox.showinfo(title, msg)
+            _BigBox.showinfo(title, msg)
 
     def open_output_folder(self):
         """開啟輸出資料夾"""
@@ -1652,7 +1889,7 @@ class TelereportGUI:
             if os.path.exists(output_dir):
                 os.startfile(output_dir)
             else:
-                messagebox.showwarning("提示", "輸出資料夾尚未建立")
+                _BigBox.showwarning("提示", "輸出資料夾尚未建立")
 
 
 def enable_dpi_awareness():
@@ -1678,6 +1915,7 @@ def main():
     import argparse
     arg_parser = argparse.ArgumentParser(add_help=False)
     arg_parser.add_argument('--base-dir', dest='base_dir', default=None)
+    arg_parser.add_argument('--source-dir', dest='source_dir', default=None)  # main.py 指定預設開啟的資料夾(0.謄本)
     args, _ = arg_parser.parse_known_args()
 
     # 在創建窗口前啟用 DPI 感知
@@ -1688,6 +1926,9 @@ def main():
     # 由 main.py 啟動時，視窗顯示後彈出「是否配合主程式」提示（會勾選 JSON+總覽，但不自動掃描）
     if args.base_dir:
         root.after(400, app.mainpy_startup_prompt)
+    # 🔥 main.py 帶入 --source-dir（案件的 0.謄本）→ 預設開啟並自動掃描該資料夾
+    if args.source_dir:
+        root.after(700, lambda: app.apply_source_dir(args.source_dir))
     root.mainloop()
 
 

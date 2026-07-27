@@ -32,7 +32,7 @@ import re
 # ============================================================
 # 版本（唯一來源）。GUI / 其他模組請 import 此常數，勿各自寫死。
 # ============================================================
-__version__ = "2.7.1"
+__version__ = "2.7.8"
 
 # 導入地段名稱映射表
 try:
@@ -687,7 +687,8 @@ class TelereportFieldExtractor:
             # 層次與層次面積（可能有多筆）- 結構化提取
             # 格式：層次 二十二層    層次面積 70.47平方公尺
             層次列表 = []
-            層次_pattern = r'(?<![次面])層次[：:\s]*\n*\s*([^\n\d層]+層?)[\s\n]*層次面積[：:\s]*\n*\s*([\d.,]+)\s*平方公尺'
+            # 🔥 容許「層次」與「層次面積」之間夾換頁雜訊（跨頁時頁尾會插入），但不跨吃下一筆
+            層次_pattern = r'(?<![次面])層次[：:\s]*\n*\s*([^\n\d層]+層?)(?:(?!層次面積|層次)[\s\S])*?層次面積[：:\s]*\n*\s*([\d.,]+)\s*平方公尺'
             層次_matches = re.findall(層次_pattern, text)
             for 層次, 面積 in 層次_matches:
                 層次列表.append({
@@ -729,7 +730,10 @@ class TelereportFieldExtractor:
 
                         # 提取表頭後的資料行
                         # 跳過表頭「層次\n面積」，然後每兩行為一筆：層次名\n面積值
-                        分層_lines = [l.strip() for l in 分層_text.split('\n') if l.strip()]
+                        # 🔥 過濾換頁雜訊行（頁尾/頁首），避免跨頁時混進分組
+                        分層_lines = [l.strip() for l in 分層_text.split('\n')
+                                      if l.strip() and not any(k in l for k in
+                                         ('本查詢資料', '查詢時間', '電傳全方位', '地籍資料查詢系統', '地政電傳'))]
                         # 移除表頭
                         if len(分層_lines) >= 2 and '層次' in 分層_lines[0] and '面積' in 分層_lines[1]:
                             分層_lines = 分層_lines[2:]
@@ -841,7 +845,10 @@ class TelereportFieldExtractor:
                             共有b其他_text = ""
 
                         共有b_text = text[共有b_start:共有b_end]
-                        共有b_lines = [l.strip() for l in 共有b_text.split('\n') if l.strip()]
+                        # 🔥 過濾換頁雜訊行（頁尾/頁首），避免混進「每4行一筆」的分組導致跨頁漏抓
+                        共有b_lines = [l.strip() for l in 共有b_text.split('\n')
+                                       if l.strip() and not any(k in l for k in
+                                          ('本查詢資料', '查詢時間', '電傳全方位', '地籍資料查詢系統', '地政電傳'))]
 
                         # 移除表頭（段小段、建號、權利範圍、總面積）
                         header_count = 0
@@ -891,8 +898,9 @@ class TelereportFieldExtractor:
             # ============== Format A 附屬建物（可能有多筆）- 結構化提取 ==============
             # 格式：附屬建物用途 陽台    面積 28.83平方公尺
             附屬建物列表 = []
-            附屬_pattern = r'附屬建物用途[：:\s]*\n*\s*(.+?)[\s\n]+面積[：:\s]*\n*\s*([\d.,]+)\s*平方公尺'
-            附屬_matches = re.findall(附屬_pattern, text, re.DOTALL)
+            # 🔥 容許「附屬建物用途」與「面積」之間夾換頁雜訊（跨頁時頁尾會插入），但不跨吃下一筆
+            附屬_pattern = r'附屬建物用途[：:\s]*\n*[ \t]*((?:(?!面積)[^\n])+)(?:(?!面積|附屬建物用途)[\s\S])*?面積[：:\s]*\n*[ \t]*([\d.,]+)\s*平方公尺'
+            附屬_matches = re.findall(附屬_pattern, text)
             for 用途, 面積 in 附屬_matches:
                 附屬建物列表.append({
                     "用途": 用途.strip(),
@@ -1012,7 +1020,10 @@ class TelereportFieldExtractor:
             if 停車位區塊_match:
                 停車位文字 = 停車位區塊_match.group(1)
                 # 匹配編號和權利範圍
-                停車位_pattern = r'編號[：:\s]*\n*\s*(.+?)[\s\n]+權利範圍[：:\s]*\n*\s*(\d+分之\d+)'
+                # 🔥 容許「編號」與「權利範圍」之間夾著換頁的頁尾/頁首雜訊（跨頁時，
+                #    例如「本查詢資料有時間落差…查詢時間…」會插在編號003與其權利範圍之間），
+                #    但用負向預查確保不會跨吃到下一筆（遇到下一個 編號/權利範圍 就停）。
+                停車位_pattern = r'編號[：:\s]*\n*[ \t]*((?:(?!權利範圍)[^\n])+)(?:(?!權利範圍|編號)[\s\S])*?權利範圍[：:\s]*\n*[ \t]*(\d+分之\d+)'
                 停車位_matches = re.findall(停車位_pattern, 停車位文字)
                 for 編號, 權利範圍 in 停車位_matches:
                     停車位列表.append({
@@ -2095,8 +2106,13 @@ class TelereportSimpleParser:
         else:
             print("\n[2/4] 提取文字...")
             doc = fitz.open(pdf_path)
-            page = doc[0]
-            raw_text = page.get_text()
+            # 🔥 讀「所有頁」並串接：電傳謄本內容可能跨頁（任何一份、任何位置都可能），
+            #    舊版只讀 doc[0] 第一頁，跨頁的記錄（例如車位編號003的權利範圍落在第2頁）
+            #    會整個被漏掉。此系統的頁尾（本查詢資料…查詢時間）只在最後一頁、且在所有
+            #    記錄之後，串接後文字保持連續、不會插在記錄中間。
+            raw_text = "\n".join(doc[i].get_text() for i in range(len(doc)))
+            if len(doc) > 1:
+                print(f"  （跨 {len(doc)} 頁，已全部串接）")
 
         # 正規化 CJK 部首字元（某些 PDF 使用康熙部首 U+2F00-2FDF 代替標準漢字）
         import unicodedata
